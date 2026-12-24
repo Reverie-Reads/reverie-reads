@@ -433,3 +433,93 @@ test('a rating in the reading log leaves the book’s own rating untouched', asy
     await reset(c)
   }
 })
+
+test('the read log saves a completed entry and the chosen current status exactly once', async ({
+  page,
+}) => {
+  const c = await client()
+  await reset(c)
+  const id = await makeBook(c, { read_status: 'Reading', progress: 49 })
+  await stub(page)
+  try {
+    await signIn(page, c.session)
+    await page.goto(`/book/${id}`)
+    await page.getByRole('button', { name: 'Log a read', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Log a read', exact: true })
+    const status = dialog.getByLabel('Current reading status')
+    await expect(status).toHaveValue('')
+    await status.selectOption('Read')
+    await dialog.getByLabel('Date started').fill('2025-02-05')
+    await dialog.getByLabel('Date finished').fill('2025-02-01')
+    await dialog.getByRole('button', { name: 'Save to read log' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('finish date on or after')
+    await dialog.getByLabel('Date finished').fill('2025-02-08')
+    // The server committed, but the browser lost the reply.
+    await page.route(
+      '**/rest/v1/rpc/log_personal_read',
+      async (route) => {
+        const response = await route.fetch()
+        expect(response.ok()).toBe(true)
+        await route.abort()
+      },
+      { times: 1 },
+    )
+    await dialog.getByRole('button', { name: 'Save to read log' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('could not be confirmed')
+    await expect(status).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Save to read log' }).click()
+    await expect(dialog).toBeHidden()
+    await page.reload()
+    await expect(page.getByText('Read 1 time', { exact: true })).toBeVisible()
+    expect((await rowOf(c, id)).read_status).toBe('Read')
+    const result = await c.sb.from('reads').select('started_on,read_on').eq('book_id', id)
+    expect(result.error).toBeNull()
+    expect(result.data).toEqual([{ started_on: '2025-02-05', read_on: '2025-02-08' }])
+    await page.getByRole('button', { name: 'Edit entry', exact: true }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit read log entry' })
+    await expect(edit.getByLabel('Current reading status')).toHaveCount(0)
+    await edit.getByLabel('Date finished').fill('2025-02-09')
+    await edit.getByRole('button', { name: 'Save entry changes' }).click()
+    await expect(edit).toBeHidden()
+    expect((await rowOf(c, id)).read_status).toBe('Read')
+    expect((await c.sb.from('reads').select('read_on').eq('book_id', id)).data).toEqual([
+      { read_on: '2025-02-09' },
+    ])
+  } finally {
+    await reset(c)
+  }
+})
+
+test('the journal refuses a later progress change with a recoverable conflict', async ({
+  page,
+}) => {
+  const c = await client()
+  await reset(c)
+  const id = await makeBook(c, { read_status: 'Reading', progress: 30 })
+  await stub(page)
+  try {
+    await signIn(page, c.session)
+    await page.goto(`/book/${id}`)
+    await page.getByRole('button', { name: 'Log a read', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Log a read', exact: true })
+    await dialog.getByLabel('Current reading status').selectOption('Read')
+    await ok(c.sb.from('books').update({ progress: 51 }).eq('id', id), 'advance other session')
+    const response = page.waitForResponse(
+      (r) => r.url().endsWith('/rpc/log_personal_read') && r.request().method() === 'POST',
+    )
+    await dialog.getByRole('button', { name: 'Save to read log' }).click()
+    expect((await response).status()).toBe(409)
+    await expect(dialog.getByRole('alert')).toContainText('Close and reopen the journal')
+    expect((await rowOf(c, id)).read_status).toBe('Reading')
+    expect((await c.sb.from('reads').select('id').eq('book_id', id)).data).toEqual([])
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByRole('button', { name: 'Log a read', exact: true }).click()
+    await dialog.getByLabel('Current reading status').selectOption('Read')
+    await dialog.getByRole('button', { name: 'Save to read log' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText('Read 1 time', { exact: true })).toBeVisible()
+    expect((await rowOf(c, id)).read_status).toBe('Read')
+  } finally {
+    await reset(c)
+  }
+})

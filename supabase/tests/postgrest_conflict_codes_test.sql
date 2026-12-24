@@ -23,8 +23,8 @@ select is(
     join pg_namespace namespace on namespace.oid = function.pronamespace
     where namespace.nspname in ('public','corpus_admin_private') and function.prosrc like '%PT409%'
   ),
-  35,
-  'all thirty-five conflict-bearing functions return a bounded HTTP conflict'
+  36,
+  'all thirty-six conflict-bearing functions return a bounded HTTP conflict'
 );
 
 select is(
@@ -38,8 +38,9 @@ select is(
   -- reviewed prepare adds the immutable source-use receipt conflict.
   -- Catalog evidence apply adds immutable retry identity and stale-target conflicts.
   -- Reviewed series publication and disambiguating personal series add three conflicts.
-  51,
-  'all fifty-one remaining stale-context paths use the non-retryable conflict code'
+  -- The personal read journal adds two conflict paths.
+  53,
+  'all fifty-three remaining stale-context paths use the non-retryable conflict code'
 );
 
 select * from finish();

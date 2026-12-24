@@ -23,6 +23,7 @@ const wrapper = ({ children }: { children: ReactNode }) =>
   createElement(QueryClientProvider, { client: new QueryClient() }, children)
 
 const book = (partial: Partial<Book> & { id: string; title: string }): Book => ({
+  updatedAt: 'test-revision',
   first: '',
   last: '',
   contributors: [],
@@ -63,17 +64,19 @@ const primary = () => book({ id: 'p', title: 'Ember and Ash: A Novel', rating: 4
 const loser = () => book({ id: 'l', title: 'Ember and Ash', rating: 5 })
 
 const sentFields = () =>
-  (vi.mocked(supabase.rpc).mock.calls.at(-1)?.[1] as { p_fields: Record<string, unknown> })
-    .p_fields
+  (vi.mocked(supabase.rpc).mock.calls.at(-1)?.[1] as { p_fields: Record<string, unknown> }).p_fields
 
 beforeEach(() => vi.mocked(supabase.rpc).mockClear())
 
 describe('usePerformMerge p_fields', () => {
   it('with no picks sends the engine row, verbatim', async () => {
     const { result } = renderHook(() => usePerformMerge(), { wrapper })
-    result.current.mutate({ primary: primary(), loser: loser() })
+    result.current.mutate({ primary: primary(), loser: loser(), revision: 'pair-revision' })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(supabase.rpc).toHaveBeenCalledWith('merge_books_authoritative', {
+    expect(supabase.rpc).toHaveBeenCalledWith('merge_reviewed_books', {
+      p_primary_updated: 'test-revision',
+      p_loser_updated: 'test-revision',
+      p_revision: 'pair-revision',
       p_primary: 'p',
       p_loser: 'l',
       p_fields: toBookRow(applyBookMergePicks(primary(), loser())),
@@ -84,7 +87,12 @@ describe('usePerformMerge p_fields', () => {
 
   it('an override sends the picked field with the OTHER value — everything else engine', async () => {
     const { result } = renderHook(() => usePerformMerge(), { wrapper })
-    result.current.mutate({ primary: primary(), loser: loser(), picks: { rating: true } })
+    result.current.mutate({
+      primary: primary(),
+      loser: loser(),
+      revision: 'pair-revision',
+      picks: { rating: true },
+    })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     const fields = sentFields()
     expect(fields.rating).toBe(5) // the override

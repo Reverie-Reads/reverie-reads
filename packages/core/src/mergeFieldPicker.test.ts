@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applyFieldPicks, mergeFieldOptions } from './mergeFieldPicker'
 import { mergeImport, type Incoming } from './match'
+import { makeSeriesClaim } from './seriesClaim'
 import { makeBook } from './book.fixture'
 import type { Book } from './types'
 
@@ -79,6 +80,21 @@ describe('applyFieldPicks — what reaches the database', () => {
     const patch = applyFieldPicks(existing, incoming, { subgenre: false })
     expect(patch).not.toHaveProperty('subgenre')
     expect(patch.series).toBe('Empyrean') // the other add is untouched
+  })
+
+  it('declining a series keeps its provenance and reader-choice guard untouched', () => {
+    const patch = applyFieldPicks(
+      existing,
+      {
+        ...incoming,
+        seriesClaim: makeSeriesClaim('reader', 'add'),
+        seriesUserChosen: true,
+      },
+      { series: false },
+    )
+    expect(patch).not.toHaveProperty('series')
+    expect(patch).not.toHaveProperty('seriesClaim')
+    expect(patch).not.toHaveProperty('seriesUserChosen')
   })
 
   it('TAKE THEIRS on a both-set field lands the incoming value — impossible before this feature', () => {

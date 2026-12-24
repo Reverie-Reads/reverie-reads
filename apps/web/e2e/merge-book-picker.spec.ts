@@ -74,7 +74,10 @@ async function client(): Promise<Client> {
 
 /** Two rows, IDENTICAL key sets — a bulk insert's column list is the union of every row's keys,
  *  and a row missing one gets an explicit NULL, not the default (the a11y.spec.ts lesson). */
-async function reset(c: Client): Promise<{ primaryId: string; loserId: string }> {
+async function reset(
+  c: Client,
+  sameTitle = false,
+): Promise<{ primaryId: string; loserId: string }> {
   const { data: books } = await c.sb.from('books').select('id').eq('owner_id', c.uid)
   const ids = ((books as { id: string }[]) ?? []).map((b) => b.id)
   if (ids.length) {
@@ -97,14 +100,19 @@ async function reset(c: Client): Promise<{ primaryId: string; loserId: string }>
       .from('books')
       .insert([
         { ...row, title: PRIMARY_TITLE, rating: 4.5, series: null },
-        { ...row, title: LOSER_TITLE, rating: 5, series: 'Ashfall Cycle' },
+        {
+          ...row,
+          title: sameTitle ? PRIMARY_TITLE : LOSER_TITLE,
+          rating: 5,
+          series: 'Ashfall Cycle',
+        },
       ])
-      .select('id, title'),
+      .select('id, title, rating'),
     'merge-picker seed',
   )
-  const rows = inserted as { id: string; title: string }[]
-  const primaryId = rows.find((r) => r.title === PRIMARY_TITLE)!.id
-  const loserId = rows.find((r) => r.title === LOSER_TITLE)!.id
+  const rows = inserted as { id: string; title: string; rating: number }[]
+  const primaryId = rows.find((r) => r.rating === 4.5)!.id
+  const loserId = rows.find((r) => r.rating === 5)!.id
   return { primaryId, loserId }
 }
 
@@ -154,7 +162,10 @@ test('an overridden field reaches the surviving row; untouched fields stay the e
   await expect(page.getByText('5★', { exact: true })).toBeVisible()
   await expect(page.getByText('4.5★', { exact: true })).not.toBeVisible()
 
-  await page.getByRole('button', { name: 'Merge — no undo' }).click()
+  await page
+    .getByRole('checkbox', { name: /These records describe the same library entry/ })
+    .check()
+  await page.getByRole('button', { name: 'Merge these records' }).click()
 
   // The dialog closes on success; then read the ROW, which is the thing this spec exists for.
   await expect(page.getByText('Review the merge')).not.toBeVisible({ timeout: 30_000 })
@@ -174,4 +185,176 @@ test('an overridden field reaches the surviving row; untouched fields stay the e
   expect(survivor.series).toBe('Ashfall Cycle') // untouched fill: engine takes the loser's
   // and the loser is genuinely gone, not merely absent from a filtered view
   expect(rows2.some((r) => r.id === loserId)).toBe(false)
+})
+
+test('Settings reviews one selected pair and preserves a third matching record', async ({
+  page,
+}) => {
+  const c = await client()
+  await stub(page)
+  const { primaryId, loserId } = await reset(c, true)
+  await ok(
+    c.sb.from('books').update({ read_status: 'Reading', progress: 49 }).eq('id', primaryId),
+    'current reread',
+  )
+  await ok(
+    c.sb.from('reads').insert(
+      [primaryId, loserId].map((book_id) => ({
+        owner_id: c.uid,
+        book_id,
+        read_on: '2026-01-05',
+        notes: 'Separate saved read',
+      })),
+    ),
+    'two same-date reads',
+  )
+  const third = await okData(
+    c.sb
+      .from('books')
+      .insert({
+        owner_id: c.uid,
+        title: PRIMARY_TITLE,
+        author_first: 'Nell',
+        author_last: 'Marrow',
+        rating: 3,
+        genre: 'fantasy',
+        read_status: 'Unread',
+      })
+      .select('id')
+      .single(),
+    'third matching record',
+  )
+  const rows = () =>
+    okData(c.sb.from('books').select('id, rating').eq('owner_id', c.uid), 'owner rows')
+  await signIn(page, c.session)
+  await page.goto('/settings')
+  const showDuplicates = page.getByRole('button', { name: /Merge duplicates/ })
+  if (!(await showDuplicates.isVisible()))
+    await page.getByText('Library tools', { exact: true }).click()
+  await showDuplicates.click()
+  const primary = page
+    .getByRole('listitem')
+    .filter({ has: page.getByRole('link', { name: 'Book details' }), hasText: '4.5★' })
+  await primary.getByRole('button', { name: 'Keep and compare' }).click()
+  const candidate = page.getByRole('dialog').getByRole('button', { name: /5★/ })
+  await candidate.click()
+  await expect(page.getByText('Review the merge')).toBeVisible()
+  await expect(page.getByText('2 kept (from both)')).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('Read', { exact: true })).toBeVisible()
+  await expect.poll(rows).toHaveLength(3)
+  await page
+    .getByTestId('merge-book-picker')
+    .locator('label', { hasText: 'Rating' })
+    .getByRole('checkbox')
+    .check()
+  await page
+    .getByRole('checkbox', { name: /These records describe the same library entry/ })
+    .check()
+  await page.getByRole('button', { name: 'Merge these records' }).click()
+  await expect.poll(rows).toEqual(
+    expect.arrayContaining([
+      { id: primaryId, rating: 5 },
+      { id: third.id, rating: 3 },
+    ]),
+  )
+  await expect.poll(rows).toHaveLength(2)
+  const current = () =>
+    okData(
+      c.sb.from('books').select('read_status,progress').eq('id', primaryId).single(),
+      'reread state',
+    )
+  expect(await current()).toEqual({ read_status: 'Read', progress: 49 })
+  await expect(page.getByRole('button', { name: 'Undo last merge' })).toBeVisible()
+  await page.getByRole('link', { name: `Open ${PRIMARY_TITLE}` }).click()
+  await page.reload()
+  await page.getByRole('button', { name: 'Undo last merge' }).click()
+  await expect.poll(rows).toHaveLength(3)
+  expect(await current()).toEqual({ read_status: 'Reading', progress: 49 })
+  await expect.poll(rows).toEqual(
+    expect.arrayContaining([
+      { id: primaryId, rating: 4.5 },
+      { id: loserId, rating: 5 },
+    ]),
+  )
+})
+
+test('an edit from a second session cannot change the values under an open review', async ({
+  page,
+}) => {
+  const c = await client()
+  await stub(page)
+  const { primaryId, loserId } = await reset(c)
+  await signIn(page, c.session)
+  await page.goto(`/book/${primaryId}`)
+  await page.getByRole('button', { name: 'Merge…' }).click()
+  await page.getByLabel('Search for a book to merge').fill('duplicate copy')
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: /duplicate copy/ })
+    .click()
+  await page.getByRole('checkbox', { name: /These records describe/ }).check()
+  const confirm = page.getByRole('button', { name: 'Merge these records' })
+  await expect(confirm).toBeEnabled()
+  await ok(
+    c.sb.from('books').update({ rating: 2 }).eq('id', primaryId),
+    'other session edits survivor',
+  )
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await confirm.click()
+  await expect(
+    page.getByRole('alert').filter({ hasText: /book changed|linked record changed/i }),
+  ).toBeVisible()
+  const rows = await okData(
+    c.sb.from('books').select('id, rating').eq('owner_id', c.uid),
+    'stale review readback',
+  )
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: primaryId, rating: 2 },
+      { id: loserId, rating: 5 },
+    ]),
+  )
+})
+
+test('simultaneous confirmations can consume a reviewed pair only once', async () => {
+  const c = await client()
+  const { primaryId, loserId } = await reset(c, true)
+  const [a, b] = await Promise.all(
+    [primaryId, loserId].map((id) =>
+      okData(c.sb.from('books').select('updated_at').eq('id', id).single(), 'saved book revision'),
+    ),
+  )
+  const preview = await okData(
+    c.sb.rpc('preview_reviewed_book_merge', {
+      p_primary: primaryId,
+      p_loser: loserId,
+    }),
+    'snapshot of paired records',
+  )
+  const confirm = () =>
+    c.sb.rpc('merge_reviewed_books', {
+      p_primary: primaryId,
+      p_loser: loserId,
+      p_fields: { rating: 5 },
+      p_primary_updated: a!.updated_at,
+      p_loser_updated: b!.updated_at,
+      p_revision: preview.revision,
+    })
+  const results = await Promise.all([confirm(), confirm()])
+  expect(results.filter((result) => result.error === null)).toHaveLength(1)
+  expect(results.filter((result) => result.error !== null)).toHaveLength(1)
+  const receipt = await okData(
+    c.sb.rpc('reviewed_book_merge_receipt', { p_primary: primaryId }),
+    'surviving receipt',
+  )
+  await ok(
+    c.sb.rpc('undo_reviewed_book_merge', { p_primary: primaryId, p_receipt: receipt }),
+    'restore once',
+  )
+  expect(
+    await okData(c.sb.from('books').select('id').eq('owner_id', c.uid), 'owner rows after undo'),
+  ).toHaveLength(2)
 })

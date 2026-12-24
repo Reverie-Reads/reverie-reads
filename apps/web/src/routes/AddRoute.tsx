@@ -4,6 +4,8 @@ import { createRoute, Link, useNavigate } from '@tanstack/react-router'
 import {
   APP_NAME,
   bookBarcode,
+  mergeFieldOptions,
+  type MergeFieldPicks,
   contributorsFromAuthors,
   formatAuthors,
   makeSeriesClaim,
@@ -81,6 +83,7 @@ import {
 } from '../book/BookMetadataFields'
 import { CopyEditor } from '../book/EditionCopies'
 import { OWNERSHIP_LABELS, subgenreGradient } from '../library/constants'
+import { MergeFieldChoices } from '../components/MergeFieldChoices'
 import { Surface } from '../components/Surface'
 import { LevelPicker } from '../components/LevelPicker'
 import { useAddDestinations } from '../components/householdDestinationsContext'
@@ -393,6 +396,10 @@ function AddForm({
   // The room may color a placeholder, but it never supplies book metadata.
   const skinGenre = SKINS[useEffectiveSkin()].genre.toLowerCase()
   const [dup, setDup] = useState<ReviewCandidate | null>(null)
+  const [dupPicks, setDupPicks] = useState<MergeFieldPicks>({})
+  const [dupNotice, setDupNotice] = useState('')
+  const [dupBook, setDupBook] = useState<Book | null>(null)
+  const dupOptions = dup && dupBook ? mergeFieldOptions(dupBook, dup.incoming) : []
   // A confirmed save stays visible until the reader opens the book or deliberately continues.
   const [addedId, setAddedId] = useState<string | null>(null)
   const [addedExistingEdition, setAddedExistingEdition] = useState(false)
@@ -841,10 +848,13 @@ function AddForm({
           throw new Error('Household access could not be verified. Your information is preserved.')
       }
       reviewHousehold.current = reviewDestination === 'both'
-      await refreshBooks({ throwOnError: true })
+      const fresh = await refreshBooks({ throwOnError: true })
       const res = await intake(review, 'review', newId, true, session?.user.id)
       if (res.outcome === 'review' && res.review) {
         setReviewOpen(false)
+        setDupBook(fresh.data?.find((book) => book.id === res.review?.existingId) ?? null)
+        setDupPicks({})
+        setDupNotice('')
         setDup(res.review)
         return
       }
@@ -898,7 +908,21 @@ function AddForm({
       const fresh = await refreshBooks({ throwOnError: true })
       const existing = fresh.data?.find((book) => book.id === dup.existingId)
       if (!existing) throw new Error('The matching book is unavailable')
-      const resolvedBookId = await resolveCandidate(dup, existing, action, undefined, newId)
+      if (
+        action === 'merge' &&
+        (existing.title !== dupBook?.title ||
+          formatAuthors(existing.contributors ?? []) !==
+            formatAuthors(dupBook?.contributors ?? []) ||
+          existing.first !== dupBook?.first ||
+          existing.last !== dupBook?.last ||
+          JSON.stringify(dupOptions) !== JSON.stringify(mergeFieldOptions(existing, dup.incoming)))
+      ) {
+        setDupBook(existing)
+        setDupPicks({})
+        setDupNotice('The saved details changed. Review the updated choices before merging.')
+        return
+      }
+      const resolvedBookId = await resolveCandidate(dup, existing, action, dupPicks, newId)
       if (!resolvedBookId) throw new Error('No confirmed book')
       await qc.invalidateQueries({ queryKey: ['books'] })
       await qc.invalidateQueries({ queryKey: ['reads', 'all'] })
@@ -1370,9 +1394,43 @@ function AddForm({
       {dup && (
         <Surface radius="card" tone="field" pad={2} className="mt-4 text-[13px]">
           <p className="text-ink">
-            You may already have <span className="font-semibold">{dup.existingTitle}</span>
-            {dup.existingAuthor ? ` · ${dup.existingAuthor}` : ''}.
+            You may already have{' '}
+            <span className="font-semibold">{dupBook?.title ?? dup.existingTitle}</span>
+            {' · '}
+            {(dupBook &&
+              (formatAuthors(dupBook.contributors ?? []) ||
+                [dupBook.first, dupBook.last].filter(Boolean).join(' '))) ||
+              dup.existingAuthor ||
+              'Unknown author'}
+            .
           </p>
+          {!hit.edition && dupBook && (
+            <fieldset className="mt-2">
+              <legend className="font-semibold text-ink">
+                Review incoming details for {dup.incoming.title}
+              </legend>
+              {dupOptions.length > 0 ? (
+                <MergeFieldChoices
+                  options={dupOptions}
+                  picks={dupPicks}
+                  onPick={(key, take) => setDupPicks((prev) => ({ ...prev, [key]: take }))}
+                  disabled={saveState.busy || !!saveState.failedAction}
+                />
+              ) : (
+                <p className="text-muted">No optional fields to choose.</p>
+              )}
+              <Link
+                to="/book/$bookId"
+                params={{ bookId: dup.existingId }}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-ink underline"
+              >
+                View saved book in a new tab
+              </Link>
+              {dupNotice && <p role="status">{dupNotice}</p>}
+            </fieldset>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             {hit.edition ? (
               <>
@@ -1400,6 +1458,7 @@ function AddForm({
                 disabled={
                   saveState.busy ||
                   !!saveState.recoveredBookId ||
+                  !dupBook ||
                   (saveState.failedAction !== null && saveState.failedAction !== 'merge')
                 }
                 className="skin-control min-h-11 px-3 py-1.5 text-[12.5px] font-semibold text-on-primary"

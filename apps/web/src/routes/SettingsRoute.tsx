@@ -2,11 +2,11 @@ import { CatalogReviewNav } from '../components/catalog/CatalogReviewNav'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createRoute, Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { findDuplicateGroups, planTitleCleanup, richness, type Book } from '@reverie/core'
+import { findDuplicateGroups, planTitleCleanup, authorOf, type Book } from '@reverie/core'
 import { rootRoute } from './RootRoute'
 import { useBooks, useUpdateBook } from '../data/books'
 import { useProfile, useUpdateProfile } from '../data/profile'
-import { usePerformMerge } from '../data/mergeBooks'
+import { MergeDialog, MergeRecovery } from '../book/dialogs'
 import { buildBackup, buildLibraryCsv } from '../data/importExport'
 import { importDetectedExport, type ImportExportResult } from '../data/importLibrary'
 import { enrichImported } from '../data/importEnrich'
@@ -113,7 +113,8 @@ function SettingsScreen() {
   const { data: books } = useBooks()
   const updateProfile = useUpdateProfile()
   const updateBook = useUpdateBook()
-  const performMerge = usePerformMerge()
+  const [lastComparedId, setLastComparedId] = useState<string | null>(null)
+  const [mergePrimaryId, setMergePrimaryId] = useState<string | null>(null)
   const activeSkin = useSkin((s) => s.skin)
   const activeMode = useSkin((s) => s.mode)
   const { setSkin, setMode } = useSkinControls()
@@ -241,6 +242,9 @@ function SettingsScreen() {
    */
   const libraryLoaded = books !== undefined
   const dupes = findDuplicateGroups(all)
+  const lastCompared = all.find((book) => book.id === lastComparedId)
+  const mergeGroup = dupes.find((group) => group.some((book) => book.id === mergePrimaryId))
+  const mergePrimary = mergeGroup?.find((book) => book.id === mergePrimaryId)
   // Legacy titles imported before #54 still carry Goodreads series junk ("Title (Series, #2)"); the
   // sweep re-parses them, cleaning the title and filling series only where the book has none.
   const titleCleanups = planTitleCleanup(all)
@@ -350,50 +354,6 @@ function SettingsScreen() {
     // (20260811010000) — the sweep button's eligible count changes with it
     void qc.invalidateQueries({ queryKey: ['enrichmentStamps'] })
     setStatus(`Cleaned ${done} legacy title${done === 1 ? '' : 's'}`)
-  }
-
-  async function mergeOneGroup(group: Book[]) {
-    const sorted = [...group].sort((a, b) => richness(b) - richness(a))
-    const primary = sorted[0]
-    if (!primary) return
-    for (const loser of sorted.slice(1)) {
-      await performMerge.mutateAsync({ primary, loser })
-    }
-  }
-
-  async function mergeGroup(group: Book[]) {
-    const primary = [...group].sort((a, b) => richness(b) - richness(a))[0]
-    if (!primary) return
-    if (!window.confirm(`Merge ${group.length} copies of “${primary.title}” into one entry?`))
-      return
-    try {
-      await mergeOneGroup(group)
-      setStatus('Merged')
-    } catch (e) {
-      setStatus(`Merge failed — nothing was lost (the merge is atomic). ${(e as Error).message}`)
-    }
-  }
-
-  // Each pair-merge is an atomic RPC, so a failure leaves earlier groups merged and the rest
-  // untouched — re-running "Merge all" simply continues from the still-duplicated groups.
-  async function mergeAllGroups() {
-    if (
-      !window.confirm(`Review and merge all ${dupes.length} duplicate groups into one entry each?`)
-    )
-      return
-    let merged = 0
-    for (const g of dupes) {
-      try {
-        await mergeOneGroup(g)
-        merged++
-      } catch (e) {
-        setStatus(
-          `Merged ${merged} of ${dupes.length}; stopped at a failure (${(e as Error).message}). Nothing was lost — re-run “Merge all” to continue.`,
-        )
-        return
-      }
-    }
-    setStatus(`Merged ${merged} duplicate groups`)
   }
 
   // `trace` runs a SHORT, instrumented sweep: same code path, same order, capped at `limit` books,
@@ -928,44 +888,48 @@ function SettingsScreen() {
           )}
           {showDupes && (
             <div className="mt-3 flex flex-col gap-2">
-              {dupes.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => void mergeAllGroups()}
-                  disabled={performMerge.isPending}
-                  className="self-start skin-control px-4 py-2 text-[13px] font-semibold disabled:cursor-not-allowed disabled:border-dashed"
-                  style={{
-                    background: 'linear-gradient(135deg, var(--primary), var(--gold))',
-                    color: 'var(--on-primary)',
-                  }}
-                >
-                  Merge all {dupes.length} groups
-                </button>
-              )}
               {dupes.length ? (
-                dupes.map((g, i) => (
-                  <Surface
-                    key={i}
-                    radius="card"
-                    tone="field"
-                    pad={2}
-                    className="flex items-center justify-between gap-3"
-                  >
-                    <span className="text-[14px] font-semibold text-ink">
-                      {g[0]?.title}{' '}
-                      <span className="text-[12px] font-normal text-muted">
-                        · {g.length} copies
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void mergeGroup(g)}
-                      disabled={performMerge.isPending}
-                      className="skin-control px-3 py-1.5 text-[12.5px] font-semibold disabled:cursor-not-allowed disabled:border-dashed"
-                      style={{ background: 'var(--accent-fill)', color: 'var(--on-primary)' }}
-                    >
-                      Merge these {g.length}
-                    </button>
+                dupes.map((group) => (
+                  <Surface key={group[0]!.id} radius="card" tone="field" pad={2}>
+                    <p className="text-[14px] font-semibold text-ink">
+                      {group[0]!.title} · {group.length} possible duplicates
+                    </p>
+                    <p className="text-[12px] text-muted">
+                      Keep separate editions or physical copies in your library. For duplicate
+                      records, choose which to keep, then compare one other record.
+                    </p>
+                    <ul className="mt-2 flex flex-col gap-2">
+                      {group.map((book) => (
+                        <li key={book.id} className="flex items-center justify-between gap-3">
+                          <span className="min-w-0 break-words text-[13px]">
+                            {book.title} · {authorOf(book)}
+                            {book.isbn && ` · ISBN ${book.isbn}`}
+                            {book.rating != null && ` · ${book.rating}★`}
+                            {book.copyInventory && ' · Individual copies recorded'}
+                            <Link
+                              to="/book/$bookId"
+                              params={{ bookId: book.id }}
+                              className="ml-2 underline"
+                            >
+                              Book details
+                            </Link>
+                          </span>
+                          {!book.copyInventory &&
+                            group.some((b) => b.id !== book.id && !b.copyInventory) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLastComparedId(book.id)
+                                  setMergePrimaryId(book.id)
+                                }}
+                                className="skin-control skin-btn-secondary min-h-11 px-3 text-[13px]"
+                              >
+                                Keep and compare
+                              </button>
+                            )}
+                        </li>
+                      ))}
+                    </ul>
                   </Surface>
                 ))
               ) : (
@@ -974,6 +938,21 @@ function SettingsScreen() {
                 </p>
               )}
             </div>
+          )}
+          {showDupes && lastCompared && (
+            <MergeRecovery key={`recovery-${lastCompared.id}`} bookId={lastCompared.id}>
+              <Link to="/book/$bookId" params={{ bookId: lastCompared.id }} className="underline">
+                Open {lastCompared.title}
+              </Link>
+            </MergeRecovery>
+          )}
+          {mergePrimary && (
+            <MergeDialog
+              key={mergePrimary.id}
+              book={mergePrimary}
+              allBooks={mergeGroup ?? []}
+              onClose={() => setMergePrimaryId(null)}
+            />
           )}
           {showSweep && (
             <div className="mt-3">

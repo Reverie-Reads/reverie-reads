@@ -124,6 +124,7 @@ async function addManually(page: Page, title: string, surname: string, pages?: s
   if (pages) {
     await page.getByRole('button', { name: 'Show all book information', exact: true }).click()
     await page.getByLabel('Pages', { exact: true }).fill(pages)
+    await page.getByLabel('Series', { exact: true }).fill('Review series')
   }
   await page.getByRole('button', { name: /^Review book$/ }).click()
   await page.getByRole('button', { name: 'Confirm and add', exact: true }).click()
@@ -208,17 +209,34 @@ test('an exact re-add asks before merging even when import auto-merge is enabled
 
   await expect(page.getByText(/You may already have/i)).toBeVisible()
   const before = await okData(
-    c.sb.from('books').select('id,pages').eq('owner_id', c.uid),
+    c.sb
+      .from('books')
+      .select('id,pages,series,series_claim,series_user_chosen')
+      .eq('owner_id', c.uid),
     'Exact duplicate before explicit merge',
   )
   expect(before).toHaveLength(1)
   expect(before[0]?.pages).toBeNull()
 
+  const pages = page.getByRole('checkbox', { name: /pages.*220/i })
+  await expect(pages).toBeChecked()
+  await ok(
+    c.sb.from('books').update({ pages: 123 }).eq('id', before[0]!.id),
+    'Change saved page count',
+  )
+  await page.getByRole('button', { name: 'Merge into it', exact: true }).click()
+  await expect(page.getByText('The saved details changed.', { exact: false })).toBeVisible()
+  await expect(pages).not.toBeChecked()
+  await pages.check()
+  await page.getByRole('checkbox', { name: /series.*Review series/i }).uncheck()
   await page.getByRole('button', { name: 'Merge into it', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Your book was saved' })).toBeVisible()
   const after = await okData(
-    c.sb.from('books').select('id,pages').eq('owner_id', c.uid),
+    c.sb
+      .from('books')
+      .select('id,pages,series,series_claim,series_user_chosen')
+      .eq('owner_id', c.uid),
     'Exact duplicate after explicit merge',
   )
-  expect(after).toEqual([{ id: before[0]?.id, pages: 220 }])
+  expect(after).toEqual([{ ...before[0], pages: 220 }])
 })

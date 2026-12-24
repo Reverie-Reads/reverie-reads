@@ -47,6 +47,10 @@ vi.mock('../data/books', () => ({
   useUpdateBook: () => ({ mutate: state.mutate, mutateAsync: state.mutate, isPending: false }),
   useDeleteBook: () => ({ mutate: vi.fn() }),
 }))
+vi.mock('../data/mergeBooks', () => ({
+  useMergeReceipt: () => ({ data: null, isError: false }),
+  useResolveMerge: () => ({ isPending: false }),
+}))
 vi.mock('../data/reads', () => ({
   useReads: () => ({ data: state.reads, isError: state.readsError, refetch: state.retryReads }),
   useDeleteRead: () => ({ mutate: vi.fn() }),

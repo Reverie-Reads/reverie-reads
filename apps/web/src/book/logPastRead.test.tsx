@@ -2,12 +2,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeBook } from '../../../../packages/core/src/book.fixture'
 
-const { addRead, updateBook, chainPrompt } = vi.hoisted(() => ({
+const { addRead, saveEntryHook, updateBook, chainPrompt } = vi.hoisted(() => ({
   addRead: vi.fn(),
+  saveEntryHook: vi.fn(),
   updateBook: vi.fn(),
   chainPrompt: vi.fn(),
 }))
-vi.mock('../data/reads', () => ({ useSaveReadEntry: () => ({ mutateAsync: addRead }) }))
+vi.mock('../data/reads', () => ({ useSaveReadEntry: saveEntryHook }))
 vi.mock('../data/books', () => ({
   useBooks: () => ({ data: [] }),
   useUpdateBook: () => ({ mutateAsync: updateBook }),
@@ -17,6 +18,7 @@ const { LogReadForm } = await import('./dialogs')
 
 beforeEach(() => {
   vi.clearAllMocks()
+  saveEntryHook.mockReturnValue({ mutateAsync: addRead })
   addRead.mockResolvedValue(undefined)
   updateBook.mockResolvedValue(undefined)
 })
@@ -25,6 +27,30 @@ const readingBook = () =>
   makeBook({ id: 'b', title: 'Current reread', readStatus: 'Reading', progress: 45 })
 
 describe('logging past and current reads', () => {
+  it('binds the journal choice and retry identity to the original book and freezes an uncertain save', async () => {
+    const close = vi.fn()
+    addRead.mockRejectedValueOnce({ code: '', message: 'Connection lost' })
+    render(<LogReadForm book={readingBook()} mode="journal" onClose={close} />)
+    const picker = screen.getByRole('combobox', { name: 'Current reading status' })
+    expect(picker).toHaveValue('')
+    fireEvent.change(picker, { target: { value: 'Read' } })
+    const request = saveEntryHook.mock.lastCall?.[2]
+    expect(request).toMatchObject({
+      id: expect.any(String),
+      status: 'Read',
+      expectedStatus: 'Reading',
+      expectedProgress: 45,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save to read log' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be confirmed')
+    expect(picker).toBeDisabled()
+    expect(screen.getByLabelText('Date finished')).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save to read log' }))
+    await waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(saveEntryHook.mock.lastCall?.[2]).toEqual(request)
+    expect(updateBook).not.toHaveBeenCalled()
+  })
+
   it('records a past completion without ending an active reread or requiring a rating', async () => {
     const close = vi.fn()
     render(<LogReadForm book={readingBook()} mode="past" onClose={close} />)
