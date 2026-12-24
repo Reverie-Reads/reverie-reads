@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { ReadEntry } from '@reverie/core'
+import type { ReadEntry, ReadStatus } from '@reverie/core'
 import { supabase } from '../lib/supabase'
+import { booksKey } from './books'
 import { pageAll } from './paging'
 import { toReadRecord, type ReadRecord } from './mappers'
 import type { ReadRow } from './types'
@@ -62,13 +63,37 @@ export function useReads(bookId: string) {
   })
 }
 
-/** Optimistically append a reread-log entry. */
-export function useSaveReadEntry(bookId: string, readId?: string) {
+interface NewJournalEntry {
+  id: string
+  status: ReadStatus | null
+  expectedStatus: ReadStatus
+  expectedProgress: number
+}
+
+export function useSaveReadEntry(bookId: string, readId?: string, journal?: NewJournalEntry) {
   const qc = useQueryClient()
   const key = readsKey(bookId)
   return useMutation({
     meta: { action: 'The read log' },
     mutationFn: async (entry: ReadEntry): Promise<void> => {
+      if (journal) {
+        const { error } = await supabase.rpc('log_personal_read', {
+          p_book: bookId,
+          p_read: journal.id,
+          p_started: entry.startedOn || null,
+          p_finished: entry.date || null,
+          p_format: entry.format || null,
+          p_rating: entry.rating || null,
+          p_physical_rating: entry.physicalRating || null,
+          p_audio_rating: entry.audioRating || null,
+          p_notes: entry.notes || null,
+          p_status: journal.status,
+          p_expected_status: journal.expectedStatus,
+          p_expected_progress: journal.expectedProgress,
+        })
+        if (error) throw error
+        return
+      }
       const { data: auth } = await supabase.auth.getUser()
       const ownerId = auth.user?.id
       if (!ownerId) throw new Error('Not signed in')
@@ -89,6 +114,7 @@ export function useSaveReadEntry(bookId: string, readId?: string) {
       if (error) throw error
     },
     onMutate: async (entry) => {
+      if (journal) return
       await qc.cancelQueries({ queryKey: key })
       const previous = qc.getQueryData<ReadRecord[]>(key)
       qc.setQueryData<ReadRecord[]>(key, (old) => readId ? old?.map((read) => read.id === readId ? { ...read, ...entry } : read) : [{ id: `temp-${entry.date}`, ...entry }, ...(old ?? [])])
@@ -100,6 +126,7 @@ export function useSaveReadEntry(bookId: string, readId?: string) {
     onSettled: () => Promise.all([
       qc.invalidateQueries({ queryKey: key }),
       qc.invalidateQueries({ queryKey: allReadsKey }),
+      ...(journal ? [qc.invalidateQueries({ queryKey: booksKey })] : []),
     ]),
   })
 }

@@ -741,6 +741,10 @@ invalidates the snapshot while a later insert waits until the reviewed transacti
 - `pub_y/m/d` keep flexible publish-date precision; `pub_m`/`pub_d` are range-checked in the
   DB and parsed through `parseNumericField` in the client, so a bad value is refused in the
   form rather than rejected by Postgres.
+- The journal's **Log a read** adds a completed read and optionally changes its owner's current
+  book status in one transaction through `log_personal_read`. A draft read UUID protects retries
+  after a lost reply. A status change compares the status and progress seen when the form opened.
+  Adding a past read or editing an existing entry changes only the log.
 - The reread log stays a child table, so "books read with vs. without rereads" is a
   `COUNT(DISTINCT book_id)` vs `COUNT(*)` over `reads` in a date range.
 - Genres/tags stayed `text[]` with GIN indexes (the "simpler" option). **Tropes and moods did
@@ -752,6 +756,14 @@ invalidates the snapshot while a later insert waits until the reviewed transacti
 
 ### Logic ported from the prototype
 
+- **Reviewed library merges.** Book Details and Settings compare one owner-selected pair. The
+  server checks both displayed book revisions and the relation snapshot before saving. A private
+  `book_merge_receipts` row holds one reversible merge per surviving book. The transaction moves
+  original read IDs, including same-day reads, verifies the inverse and preserves the shared corpus.
+  Undo requires the original receipt and unchanged survivor and relations. Finish permanently
+  discards the receipt. Individual copies, differing ISBNs, household-shared books and unsupported
+  links (including structured series and published tropes) must remain separate. Import duplicate
+  review folds incoming data through its own writer and does not create this receipt.
 - **Merge engine** — `packages/core/src/merge.ts` decides the winning fields; the
   `merge_books(p_primary, p_loser, p_fields)` RPC applies them server-side, carrying reads
   (dedup by date), list memberships, contributors, tropes, moods and ownership onto the

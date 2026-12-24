@@ -121,7 +121,13 @@ export function applyFieldPicks(
     const field = FILL_BLANK_FIELDS.find((f) => f.key === opt.key)
     if (!field) continue
     if (take) field.apply(patch as Record<string, unknown>, incoming)
-    else delete (patch as Record<string, unknown>)[opt.key]
+    else {
+      delete (patch as Record<string, unknown>)[opt.key]
+      if (opt.key === 'series') {
+        delete patch.seriesClaim
+        delete patch.seriesUserChosen
+      }
+    }
   }
   return patch
 }

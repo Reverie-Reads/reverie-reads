@@ -26,12 +26,23 @@ import {
 import { Modal } from '../components/Modal'
 import { CoverSheet } from '../components/CoverSheet'
 import { Stars } from '../components/Stars'
-import { FORMATS, OWNERSHIP_LABELS } from '../library/constants'
+import {
+  FORMATS,
+  OWNERSHIP_LABELS,
+  READ_STATUS_OPTIONS,
+  readStatusLabel,
+} from '../library/constants'
 import { useBooks, useUpdateBook } from '../data/books'
 import { useSetContributors } from '../data/contributors'
 import { useSyncBookSeries } from '../data/series'
 import { useSaveReadEntry } from '../data/reads'
-import { usePerformMerge } from '../data/mergeBooks'
+import {
+  mergeReviewError,
+  useMergePreview,
+  usePerformMerge,
+  useMergeReceipt,
+  useResolveMerge,
+} from '../data/mergeBooks'
 import { maybeChainPrompt } from '../lib/chainPrompt'
 import {
   BookEditor,
@@ -88,10 +99,21 @@ export function LogReadForm({
   book: Book
   onClose: () => void
   entry?: import('../data/mappers').ReadRecord
-  mode?: 'finish' | 'past'
+  mode?: 'finish' | 'past' | 'journal'
   onSaved?: () => void
 }) {
-  const addRead = useSaveReadEntry(book.id, entry?.id)
+  const [initial] = useState(() => ({
+    id: mode === 'journal' ? crypto.randomUUID() : '',
+    expectedStatus: book.readStatus,
+    expectedProgress: book.progress,
+  }))
+  const [status, setStatus] = useState<Book['readStatus'] | ''>('')
+  const journal = mode === 'journal' && !entry
+  const addRead = useSaveReadEntry(
+    book.id,
+    entry?.id,
+    journal ? { ...initial, status: status || null } : undefined,
+  )
   const { data: books } = useBooks()
   const updateBook = useUpdateBook(book.id)
   // Local, not UTC — see localDate.ts. West of UTC in the evening, toISOString() already reports
@@ -104,15 +126,18 @@ export function LogReadForm({
   const [audioRating, setAudioRating] = useState(entry?.audioRating ?? 0)
   const [notes, setNotes] = useState(entry?.notes ?? '')
   const [savedRead, setSavedRead] = useState(false)
+  const [unconfirmed, setUnconfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
 
+  const submitting = useRef(false)
   async function save() {
-    if (saving) return
+    if (submitting.current) return
     if (date && startedOn > date) {
       setSaveError('Choose a finish date on or after the start date.')
       return
     }
+    submitting.current = true
     setSaving(true)
     setSaveError('')
     let readSaved = savedRead
@@ -137,13 +162,25 @@ export function LogReadForm({
       onSaved?.()
       onClose()
       if (mode === 'finish') void maybeChainPrompt(book, books ?? [])
-    } catch {
+    } catch (error) {
+      if (journal && (error as { code?: string } | null)?.code === 'PT409') {
+        setSaveError('The book or log entry changed. Close and reopen the journal to review it.')
+        return
+      }
+      if (journal && !(error as { code?: string } | null)?.code) {
+        setUnconfirmed(true)
+        setSaveError(
+          'The save could not be confirmed. Retry to check this entry, or close and review your log.',
+        )
+        return
+      }
       setSaveError(
         readSaved
           ? 'Your read is saved, but the current reading status could not be updated. Try again to finish that update.'
           : 'The read could not be saved. Your entries are still here; please try again.',
       )
     } finally {
+      submitting.current = false
       setSaving(false)
     }
   }
@@ -151,7 +188,13 @@ export function LogReadForm({
   return (
     <Modal
       title={
-        entry ? 'Edit read log entry' : mode === 'past' ? 'Log a past read' : 'Finish this read'
+        entry
+          ? 'Edit read log entry'
+          : journal
+            ? 'Log a read'
+            : mode === 'past'
+              ? 'Log a past read'
+              : 'Finish this read'
       }
       onClose={() => {
         if (!saving) onClose()
@@ -160,12 +203,44 @@ export function LogReadForm({
       <p className="-mt-2 mb-4 text-[13px] text-muted">
         {entry
           ? `Update this reading of ${book.title}.`
-          : mode === 'past'
-            ? `Record an earlier read of ${book.title}. Your current reading status and progress stay as they are.`
-            : `${book.title} — save this finish to your reading journal.`}
+          : journal
+            ? `Record a completed read of ${book.title}. You can also change its current status in your library.`
+            : mode === 'past'
+              ? `Record an earlier read of ${book.title}. Your current reading status and progress stay as they are.`
+              : `${book.title} — save this finish to your reading journal.`}
       </p>
       <div data-reading-tour-book={book.id} className="flex flex-col gap-3">
-        <fieldset disabled={saving || savedRead} className="flex min-w-0 flex-col gap-3">
+        <fieldset
+          disabled={saving || savedRead || unconfirmed}
+          className="flex min-w-0 flex-col gap-3"
+        >
+          {journal && (
+            <Field label="Current reading status">
+              <select
+                className={fieldClass}
+                style={fieldStyle}
+                value={status}
+                onChange={(e) => setStatus(e.target.value as Book['readStatus'] | '')}
+              >
+                <option value="">
+                  Keep current status ({readStatusLabel(initial.expectedStatus)})
+                </option>
+                {READ_STATUS_OPTIONS.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {readStatusLabel(choice)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {journal && status === 'Read' && (
+            <p className="text-sm text-muted">Progress will be set to 100%.</p>
+          )}
+          {journal && status === 'Reading' && (
+            <p className="text-sm text-muted">
+              An active or paused read keeps its place. A new reread starts at 0%.
+            </p>
+          )}
           <Field label="Date started">
             <input
               type="date"
@@ -850,7 +925,7 @@ function DiffRow({
 }
 
 /**
- * The pre-merge diff (docs/archive/task-manual-merge.md §2). Merging is destructive and there is no undo, so
+ * The pre-merge diff (docs/archive/task-manual-merge.md §2). Merging folds two records into one, so
  * the reader sees the exact outcome first: which record survives, the four-state ownership union, the
  * format flags, and every mood/trope + read that carries over. The union comes from the SAME core
  * merge engine the RPC applies — no second merge path.
@@ -861,13 +936,15 @@ function MergePreview({
   pending,
   onBack,
   onConfirm,
+  error,
   onClose,
 }: {
   primary: Book
   loser: Book
   pending: boolean
   onBack: () => void
-  onConfirm: (picks: MergeFieldPicks) => void
+  error: unknown
+  onConfirm: (picks: MergeFieldPicks, revision: string) => void
   onClose: () => void
 }) {
   /*
@@ -877,6 +954,9 @@ function MergePreview({
    * updates the rows a reader is already looking at rather than a separate summary.
    */
   const [picks, setPicks] = useState<Record<string, boolean>>({})
+  const [sameRecord, setSameRecord] = useState(false)
+  const [reviewId] = useState(() => crypto.randomUUID())
+  const preview = useMergePreview(primary.id, loser.id, reviewId)
   const options = bookMergeOptions(primary, loser)
   const merged = applyBookMergePicks(primary, loser, picks)
   const moods = unionRefs(primary.moods, loser.moods)
@@ -893,8 +973,8 @@ function MergePreview({
     <Modal title="Review the merge" wide onClose={onClose}>
       <p className="-mt-2 mb-3 text-[13px] text-muted">
         <span className="font-semibold text-ink">{loser.title}</span> folds into{' '}
-        <span className="font-semibold text-ink">{primary.title}</span>, then it’s removed. This
-        can’t be undone — check what survives.
+        <span className="font-semibold text-ink">{primary.title}</span>, then it’s removed. You can
+        undo this merge from the surviving book until its details or linked records change.
       </p>
 
       <Surface tone="field" radius="card" pad={2}>
@@ -937,12 +1017,17 @@ function MergePreview({
         <DiffRow label="Rating">
           {merged.rating ? `${merged.rating}★` : <span className="text-muted">unrated</span>}
         </DiffRow>
+        <DiffRow label="Reading status">
+          {preview.data
+            ? preview.data.reads
+              ? 'Read'
+              : merged.readStatus === 'unset'
+                ? 'Not set'
+                : merged.readStatus
+            : 'Checking…'}
+        </DiffRow>
         <DiffRow label="Reads">
-          {merged.reads.length ? (
-            `${merged.reads.length} kept (from both)`
-          ) : (
-            <span className="text-muted">none</span>
-          )}
+          {preview.data ? `${preview.data.reads} kept (from both)` : 'Checking linked reads…'}
         </DiffRow>
         <DiffRow label="Moods">
           {moods.length ? (
@@ -1001,6 +1086,21 @@ function MergePreview({
         List memberships from both move to the survivor.
       </p>
 
+      <p className="mt-2 text-[13px] text-ink">
+        Keep {primary.title} · {authorOf(primary) || 'Unknown author'} · {primary.isbn || 'No ISBN'}
+        <br />
+        Fold in {loser.title} · {authorOf(loser) || 'Unknown author'} · {loser.isbn || 'No ISBN'}
+      </p>
+      <label className="mt-2 flex items-center gap-2 text-[13px]">
+        <input
+          type="checkbox"
+          checked={sameRecord}
+          onChange={(e) => setSameRecord(e.target.checked)}
+        />
+        These records describe the same library entry. I want to keep one.
+      </label>
+      {error != null && <p role="alert">{mergeReviewError(error)}</p>}
+      {preview.error && <p role="alert">{mergeReviewError(preview.error)}</p>}
       <div className="mt-4 flex gap-2">
         <button
           type="button"
@@ -1013,15 +1113,17 @@ function MergePreview({
         </button>
         <button
           type="button"
-          onClick={() => onConfirm(picks)}
-          disabled={pending}
+          onClick={() => preview.data && onConfirm(picks, preview.data.revision)}
+          disabled={
+            !sameRecord || pending || !preview.data || preview.isFetching || !!preview.error
+          }
           className="h-11 flex-1 skin-control text-[14px] font-semibold disabled:opacity-50"
           style={{
             background: 'linear-gradient(135deg, var(--primary), var(--gold))',
             color: 'var(--on-primary)',
           }}
         >
-          {pending ? 'Merging…' : 'Merge — no undo'}
+          {pending ? 'Merging…' : 'Merge these records'}
         </button>
       </div>
     </Modal>
@@ -1039,7 +1141,7 @@ export function MergeDialog({
 }) {
   const merge = usePerformMerge()
   const [q, setQ] = useState('')
-  const [loser, setLoser] = useState<Book | null>(null)
+  const [reviewPair, setReviewPair] = useState<{ primary: Book; loser: Book } | null>(null)
   const candidates = allBooks
     .filter((b) => b.id !== book.id && !b.copyInventory)
     .filter((b) => `${b.title} ${authorOf(b)}`.toLowerCase().includes(q.toLowerCase()))
@@ -1055,15 +1157,21 @@ export function MergeDialog({
       </Modal>
     )
 
-  if (loser)
+  if (reviewPair)
     return (
       <MergePreview
-        primary={book}
-        loser={loser}
+        primary={reviewPair.primary}
+        loser={reviewPair.loser}
         pending={merge.isPending}
-        onBack={() => setLoser(null)}
+        onBack={() => {
+          merge.reset()
+          setReviewPair(null)
+        }}
         onClose={onClose}
-        onConfirm={(picks) => merge.mutate({ primary: book, loser, picks }, { onSuccess: onClose })}
+        error={merge.error}
+        onConfirm={(picks, revision) =>
+          merge.mutate({ ...reviewPair, picks, revision }, { onSuccess: onClose })
+        }
       />
     )
 
@@ -1087,7 +1195,7 @@ export function MergeDialog({
           <li key={b.id}>
             <button
               type="button"
-              onClick={() => setLoser(b)}
+              onClick={() => setReviewPair({ primary: book, loser: b })}
               className="flex w-full items-center justify-between gap-3 skin-control-quiet border border-line px-3 py-2 text-left"
               style={{
                 background: 'var(--field)',
@@ -1097,6 +1205,8 @@ export function MergeDialog({
                 <span className="text-[14px] font-semibold text-ink">{b.title}</span>
                 <span className="block text-[12px] text-muted">
                   {authorOf(b) || 'Unknown author'}
+                  {b.isbn && ` · ISBN ${b.isbn}`}
+                  {b.rating != null && ` · ${b.rating}★`}
                 </span>
               </span>
               <span className="text-[12px] font-semibold text-primary">Compare →</span>
@@ -1105,5 +1215,43 @@ export function MergeDialog({
         ))}
       </ul>
     </Modal>
+  )
+}
+
+/** The receipt lives on the server, so recovery survives navigation and reload. */
+export function MergeRecovery({ bookId, children }: { bookId: string; children?: ReactNode }) {
+  const receipt = useMergeReceipt(bookId)
+  const resolve = useResolveMerge(bookId)
+  if (receipt.isError)
+    return (
+      <button type="button" className="underline" onClick={() => void receipt.refetch()}>
+        Couldn’t check merge history. Retry
+      </button>
+    )
+  if (!receipt.data) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {children}
+      <button
+        type="button"
+        disabled={resolve.isPending}
+        className="skin-control skin-btn-secondary px-3 py-2"
+        onClick={() => resolve.mutate({ receipt: receipt.data!, undo: true })}
+      >
+        Undo last merge
+      </button>
+      <button
+        type="button"
+        disabled={resolve.isPending}
+        className="underline"
+        onClick={() => {
+          if (window.confirm('Finish this merge permanently and discard its undo?'))
+            resolve.mutate({ receipt: receipt.data!, undo: false })
+        }}
+      >
+        Finish merge permanently
+      </button>
+      {resolve.error && <p role="alert">{mergeReviewError(resolve.error)}</p>}
+    </div>
   )
 }

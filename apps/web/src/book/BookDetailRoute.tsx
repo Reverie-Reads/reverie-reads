@@ -49,7 +49,7 @@ import { Stars } from '../components/Stars'
 import { Chip } from '../components/Chip'
 import { READ_STATUS_OPTIONS, readStatusLabel, subgenreGradient } from '../library/constants'
 import { maybeChainPrompt } from '../lib/chainPrompt'
-import { EditDetails, LogReadForm, MergeDialog } from './dialogs'
+import { EditDetails, LogReadForm, MergeDialog, MergeRecovery } from './dialogs'
 import type { BookEditorSectionId } from './BookMetadataFields'
 import { PlanEditor } from './PlanEditor'
 import { PublishBookTag } from './PublishBookTag'
@@ -274,7 +274,17 @@ export function BookReadingActions({
   )
 }
 
-type Dialog = 'trope' | 'mood' | 'log' | 'finish' | 'progress' | 'edit' | 'merge' | 'cover' | null
+type Dialog =
+  | 'trope'
+  | 'mood'
+  | 'log'
+  | 'journal'
+  | 'finish'
+  | 'progress'
+  | 'edit'
+  | 'merge'
+  | 'cover'
+  | null
 
 export function BookDetailScreen() {
   const { bookId } = bookRoute.useParams()
@@ -868,10 +878,10 @@ export function BookDetailScreen() {
             action={
               <button
                 type="button"
-                onClick={() => setDialog('log')}
+                onClick={() => setDialog('journal')}
                 className="text-[12px] text-primary"
               >
-                Log a past read
+                Log a read
               </button>
             }
           >
@@ -1165,6 +1175,7 @@ export function BookDetailScreen() {
           >
             Merge…
           </button>
+          <MergeRecovery key={book.id} bookId={book.id} />
           <button
             type="button"
             onClick={() => {
@@ -1208,10 +1219,11 @@ export function BookDetailScreen() {
           onClose={() => setEditRead(null)}
         />
       )}
-      {(dialog === 'log' || dialog === 'finish') && (
+      {(dialog === 'log' || dialog === 'finish' || dialog === 'journal') && (
         <LogReadForm
           book={book}
-          mode={dialog === 'log' ? 'past' : 'finish'}
+          key={book.id}
+          mode={dialog === 'log' ? 'past' : dialog}
           onSaved={() => {
             if (dialog === 'finish')
               sendTour({ type: 'reading', run: bookTour.run, action: 'finished', bookId: book.id })

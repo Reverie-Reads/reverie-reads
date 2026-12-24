@@ -126,6 +126,8 @@ export interface SeriesClaim {
 }
 
 export interface Book {
+  /** Server revision for optimistic merge checks; absent in older archives. */
+  updatedAt?: string
   /** Absent until the reader explicitly sets up individual editions and copies. */
   copyInventory?: CopyInventory | null
   copyInventoryRevision?: number

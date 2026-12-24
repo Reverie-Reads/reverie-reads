@@ -6,12 +6,12 @@ import {
   type Book,
   type Incoming,
   type MatchStrength,
-  type MergeFieldOption,
   type MergeFieldPicks,
 } from '@reverie/core'
 import { useBooks } from '../data/books'
 import { resolveCandidate, type ReviewAction } from '../data/duplicates'
 import { verdictLookupKey, type ReviewCandidate } from '../data/intake'
+import { MergeFieldChoices } from './MergeFieldChoices'
 import { Surface } from './Surface'
 
 const STRENGTH_LABEL: Record<MatchStrength, string> = {
@@ -66,9 +66,6 @@ const author = (inc: Incoming) => [inc.first, inc.last].filter(Boolean).join(' '
  * on one card twice — and the redundant one is the one that cannot be acted on. `mergeDifferences`
  * is not orphaned by the removal: it is now the picker's contested-field predicate.
  */
-
-/** Whether a merge would take this option, given the reader's picks over the engine's defaults. */
-const taken = (o: MergeFieldOption, picks: MergeFieldPicks | undefined) => picks?.[o.key] ?? o.take
 
 export function DuplicateReview({
   candidates,
@@ -256,38 +253,12 @@ export function DuplicateReview({
                             choose fields ({options.length})
                           </span>
                         </summary>
-                        <ul className="mt-1.5 flex flex-col gap-1" data-testid="merge-field-picker">
-                          {options.map((o) => (
-                            <li key={o.key}>
-                              <label className="flex items-start gap-2 text-[12px]">
-                                <input
-                                  type="checkbox"
-                                  className="mt-0.5"
-                                  checked={taken(o, chosen)}
-                                  onChange={(e) => setPick(o.key, e.target.checked)}
-                                />
-                                <span className="min-w-0">
-                                  <span className="text-ink">{o.label}</span>{' '}
-                                  {o.kind === 'add' ? (
-                                    /*
-                                     * `theirs` is empty for the three fields the classification
-                                     * table carries with no `show` (cover, status, source) — they
-                                     * are unrenderable, not absent, so the row offers the decision
-                                     * without quoting a value it cannot display.
-                                     */
-                                    <span className="text-muted">
-                                      {o.theirs ? `add “${o.theirs}”` : 'add from the import'}
-                                    </span>
-                                  ) : (
-                                    <span className="text-muted">
-                                      keep yours “{o.mine}” — or take “{o.theirs}”
-                                    </span>
-                                  )}
-                                </span>
-                              </label>
-                            </li>
-                          ))}
-                        </ul>
+                        <MergeFieldChoices
+                          options={options}
+                          picks={chosen}
+                          onPick={setPick}
+                          disabled={busy}
+                        />
                       </details>
                     ) : (
                       <div className="text-ink">

@@ -42,6 +42,7 @@ export function toBook(row: BookRow): Book {
   const primary = contributors.length ? toFirstLast(contributors) : { first: row.author_first ?? '', last: row.author_last ?? '' }
   return {
     id: row.id,
+    updatedAt: row.updated_at,
     copyInventory: inventory,
     copyInventoryRevision: row.copy_inventory_revision ?? 0,
     corpusWorkId: row.corpus_work_id,
